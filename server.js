@@ -12,12 +12,11 @@ app.get('/', (req, res) => {
   res.send('Hokm Server is running');
 });
 
-function broadcastRoomsList() {
+function getPublicRooms() {
   const list = [];
   for (const [code, room] of rooms.entries()) {
     const count = room.players.filter(Boolean).length;
-    const playing = Boolean(room.gameState);
-    if (count > 0 && count < 4 && !playing) {
+    if (count > 0 && count < 4 && !room.gameState && !room.cutting) {
       const host = room.players.find(p => p && p.uid === room.hostUid) || room.players.find(Boolean);
       list.push({
         code,
@@ -29,47 +28,51 @@ function broadcastRoomsList() {
     }
   }
   list.sort((a, b) => b.updatedAt - a.updatedAt);
-  io.emit('rooms_list', list);
+  return list;
+}
+
+function broadcastRoomsList() {
+  io.emit('rooms_list', getPublicRooms());
 }
 
 function cleanupRooms() {
   const now = Date.now();
   let changed = false;
   for (const [code, room] of rooms.entries()) {
-    const alive = room.players.filter(p => p && !p.isBot).length;
     const activeSockets = Array.from(io.sockets.adapter.rooms.get(code) || []).length;
     const expired = (now - (room.updatedAt || 0)) > 30 * 60 * 1000;
-    if (activeSockets === 0 || (alive === 0) || expired) {
+    if (activeSockets === 0 || expired) {
       rooms.delete(code);
       changed = true;
-      console.log('Room removed:', code);
     }
   }
   if (changed) broadcastRoomsList();
 }
 
 setInterval(cleanupRooms, 5000);
+setInterval(broadcastRoomsList, 3000);
 
 io.on('connection', (socket) => {
-  console.log('User connected:', socket.id);
-  broadcastRoomsList();
+  socket.emit('rooms_list', getPublicRooms());
 
   socket.on('list_rooms', () => {
-    broadcastRoomsList();
+    socket.emit('rooms_list', getPublicRooms());
   });
 
-  socket.on('create_room', ({ name, avatar, targetScore }) => {
+  socket.on('create_room', ({ name, avatar, targetScore, playerId }) => {
     let code;
     do {
       code = String(Math.floor(1000 + Math.random() * 9000));
     } while (rooms.has(code));
 
+    const uid = playerId || socket.id;
     const room = {
       code,
-      hostUid: socket.id,
+      hostUid: uid,
       targetScore: targetScore || 7,
-      players: [{ uid: socket.id, name, avatar, isBot: false }, null, null, null],
+      players: [{ uid, name, avatar, isBot: false }, null, null, null],
       gameState: null,
+      cutting: null,
       updatedAt: Date.now()
     };
     rooms.set(code, room);
@@ -79,21 +82,25 @@ io.on('connection', (socket) => {
     broadcastRoomsList();
   });
 
-  socket.on('join_room', ({ code, name, avatar }) => {
+  socket.on('join_room', ({ code, name, avatar, playerId }) => {
     const room = rooms.get(code);
     if (!room) {
       socket.emit('error_msg', 'اتاقی با این کد پیدا نشد');
       return;
     }
 
-    let seat = room.players.findIndex(p => p && p.uid === socket.id);
+    const uid = playerId || socket.id;
+    let seat = room.players.findIndex(p => p && p.uid === uid);
     if (seat === -1) {
       seat = room.players.findIndex(p => !p);
       if (seat === -1) {
         socket.emit('error_msg', 'این اتاق پر است');
         return;
       }
-      room.players[seat] = { uid: socket.id, name, avatar, isBot: false };
+      room.players[seat] = { uid, name, avatar, isBot: false };
+    } else {
+      room.players[seat].name = name;
+      room.players[seat].avatar = avatar;
     }
     room.updatedAt = Date.now();
 
@@ -102,8 +109,8 @@ io.on('connection', (socket) => {
     io.to(code).emit('room_state', room);
 
     const count = room.players.filter(Boolean).length;
-    if (count >= 4 && !room.gameState) {
-      startGame(room);
+    if (count >= 4 && !room.gameState && !room.cutting) {
+      startCutting(room);
     }
     broadcastRoomsList();
   });
@@ -125,8 +132,8 @@ io.on('connection', (socket) => {
     }
     room.updatedAt = Date.now();
     io.to(code).emit('room_state', room);
-    if (!room.gameState) {
-      startGame(room);
+    if (!room.gameState && !room.cutting) {
+      startCutting(room);
     }
     broadcastRoomsList();
   });
@@ -139,13 +146,12 @@ io.on('connection', (socket) => {
     socket.to(code).emit('game_state', gameState);
   });
 
-  socket.on('leave_room', ({ code }) => {
+  socket.on('leave_room', ({ code, playerId }) => {
     const room = rooms.get(code);
     if (!room) return;
-    const seat = room.players.findIndex(p => p && p.uid === socket.id);
-    if (seat !== -1) {
-      room.players[seat] = null;
-    }
+    const uid = playerId || socket.id;
+    const seat = room.players.findIndex(p => p && p.uid === uid);
+    if (seat !== -1) room.players[seat] = null;
     socket.leave(code);
     room.updatedAt = Date.now();
     io.to(code).emit('room_state', room);
@@ -153,7 +159,6 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    console.log('User disconnected:', socket.id);
     let changed = false;
     for (const [code, room] of rooms.entries()) {
       const seat = room.players.findIndex(p => p && p.uid === socket.id);
@@ -168,7 +173,8 @@ io.on('connection', (socket) => {
   });
 });
 
-function startGame(room) {
+function startCutting(room) {
+  if (room.cutting) return;
   const SUITS = ['S', 'H', 'D', 'C'];
   const RANKS = ['2','3','4','5','6','7','8','9','10','J','Q','K','A'];
   const VALUES = { '2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'10':10,'J':11,'Q':12,'K':13,'A':14 };
@@ -184,7 +190,42 @@ function startGame(room) {
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
 
-  const hakem = Math.floor(Math.random() * 4);
+  const cutCards = [deck.pop(), deck.pop(), deck.pop(), deck.pop()];
+  let hakem = 0;
+  const firstSuit = cutCards[0].suit;
+  for (let i = 1; i < 4; i++) {
+    if (cutCards[i].suit === firstSuit) {
+      hakem = i;
+      break;
+    }
+  }
+
+  room.cutting = {
+    cards: cutCards,
+    hakem,
+    remainingDeck: deck,
+    startedAt: Date.now()
+  };
+  room.updatedAt = Date.now();
+
+  broadcastRoomsList();
+  io.to(room.code).emit('cutting_start', { cards: cutCards, hakem });
+
+  setTimeout(() => {
+    if (rooms.get(room.code) && room.cutting) {
+      startGame(room);
+    }
+  }, 2600);
+}
+
+function startGame(room) {
+  const SUITS = ['S', 'H', 'D', 'C'];
+  const RANKS = ['2','3','4','5','6','7','8','9','10','J','Q','K','A'];
+  const VALUES = { '2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'10':10,'J':11,'Q':12,'K':13,'A':14 };
+
+  const deck = room.cutting ? room.cutting.remainingDeck.slice() : [];
+  const hakem = room.cutting ? room.cutting.hakem : Math.floor(Math.random() * 4);
+
   const hands = [[], [], [], []];
   for (let i = 0; i < 5; i++) {
     for (let s = 0; s < 4; s++) {
@@ -210,6 +251,7 @@ function startGame(room) {
     lastResult: null,
     dealStage: 1
   };
+  room.cutting = null;
   room.updatedAt = Date.now();
 
   io.to(room.code).emit('game_state', room.gameState);
