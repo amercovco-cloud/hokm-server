@@ -147,8 +147,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('cut_sound', ({ code }) => {
-  socket.to(code).emit('play_cut_sound');
-});
+    socket.to(code).emit('play_cut_sound');
+  });
 
   socket.on('leave_room', ({ code, playerId }) => {
     const room = rooms.get(code);
