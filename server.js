@@ -194,13 +194,33 @@ function startCutting(room) {
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
 
+  // هر بازیکن ۱ کارت می‌گیرد
   const cutCards = [deck.pop(), deck.pop(), deck.pop(), deck.pop()];
-  let hakem = 0;
-  const firstSuit = cutCards[0].suit;
-  for (let i = 1; i < 4; i++) {
-    if (cutCards[i].suit === firstSuit) {
-      hakem = i;
-      break;
+
+  // حاکم کسی است که کارت آس (A) گرفته است.
+  // اگر چند نفر آس گرفتند، آس با خال قوی‌تر (پیک > دل > خشت > گشنیز) حاکم می‌شود.
+  const suitPower = { 'S': 4, 'H': 3, 'D': 2, 'C': 1 };
+  let hakem = -1;
+  let bestPower = -1;
+  for (let i = 0; i < 4; i++) {
+    if (cutCards[i].rank === 'A') {
+      const p = suitPower[cutCards[i].suit];
+      if (p > bestPower) {
+        bestPower = p;
+        hakem = i;
+      }
+    }
+  }
+
+  // اگر هیچ‌کس آس نگرفت (احتمال کم)، اولین کارت خال‌تک حاکم می‌شود
+  if (hakem === -1) {
+    const firstSuit = cutCards[0].suit;
+    hakem = 0;
+    for (let i = 1; i < 4; i++) {
+      if (cutCards[i].suit === firstSuit) {
+        hakem = i;
+        break;
+      }
     }
   }
 
