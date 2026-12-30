@@ -12,8 +12,51 @@ app.get('/', (req, res) => {
   res.send('Hokm Server is running');
 });
 
+function broadcastRoomsList() {
+  const list = [];
+  for (const [code, room] of rooms.entries()) {
+    const count = room.players.filter(Boolean).length;
+    const playing = Boolean(room.gameState);
+    if (count > 0 && count < 4 && !playing) {
+      const host = room.players.find(p => p && p.uid === room.hostUid) || room.players.find(Boolean);
+      list.push({
+        code,
+        hostName: host ? host.name : 'میزبان',
+        count,
+        targetScore: room.targetScore || 7,
+        updatedAt: room.updatedAt || Date.now()
+      });
+    }
+  }
+  list.sort((a, b) => b.updatedAt - a.updatedAt);
+  io.emit('rooms_list', list);
+}
+
+function cleanupRooms() {
+  const now = Date.now();
+  let changed = false;
+  for (const [code, room] of rooms.entries()) {
+    const alive = room.players.filter(p => p && !p.isBot).length;
+    const activeSockets = Array.from(io.sockets.adapter.rooms.get(code) || []).length;
+    const expired = (now - (room.updatedAt || 0)) > 30 * 60 * 1000;
+    if (activeSockets === 0 || (alive === 0) || expired) {
+      rooms.delete(code);
+      changed = true;
+      console.log('Room removed:', code);
+    }
+  }
+  if (changed) broadcastRoomsList();
+}
+
+setInterval(cleanupRooms, 5000);
+
 io.on('connection', (socket) => {
   console.log('User connected:', socket.id);
+  broadcastRoomsList();
+
+  socket.on('list_rooms', () => {
+    broadcastRoomsList();
+  });
 
   socket.on('create_room', ({ name, avatar, targetScore }) => {
     let code;
@@ -26,12 +69,14 @@ io.on('connection', (socket) => {
       hostUid: socket.id,
       targetScore: targetScore || 7,
       players: [{ uid: socket.id, name, avatar, isBot: false }, null, null, null],
-      gameState: null
+      gameState: null,
+      updatedAt: Date.now()
     };
     rooms.set(code, room);
     socket.join(code);
     socket.emit('room_created', { code });
     io.to(code).emit('room_state', room);
+    broadcastRoomsList();
   });
 
   socket.on('join_room', ({ code, name, avatar }) => {
@@ -50,6 +95,7 @@ io.on('connection', (socket) => {
       }
       room.players[seat] = { uid: socket.id, name, avatar, isBot: false };
     }
+    room.updatedAt = Date.now();
 
     socket.join(code);
     socket.emit('joined_room', { code, seat });
@@ -59,6 +105,7 @@ io.on('connection', (socket) => {
     if (count >= 4 && !room.gameState) {
       startGame(room);
     }
+    broadcastRoomsList();
   });
 
   socket.on('fill_bots', ({ code }) => {
@@ -76,16 +123,19 @@ io.on('connection', (socket) => {
         };
       }
     }
+    room.updatedAt = Date.now();
     io.to(code).emit('room_state', room);
     if (!room.gameState) {
       startGame(room);
     }
+    broadcastRoomsList();
   });
 
   socket.on('sync_state', ({ code, gameState }) => {
     const room = rooms.get(code);
     if (!room) return;
     room.gameState = gameState;
+    room.updatedAt = Date.now();
     socket.to(code).emit('game_state', gameState);
   });
 
@@ -97,18 +147,24 @@ io.on('connection', (socket) => {
       room.players[seat] = null;
     }
     socket.leave(code);
+    room.updatedAt = Date.now();
     io.to(code).emit('room_state', room);
+    broadcastRoomsList();
   });
 
   socket.on('disconnect', () => {
     console.log('User disconnected:', socket.id);
+    let changed = false;
     for (const [code, room] of rooms.entries()) {
       const seat = room.players.findIndex(p => p && p.uid === socket.id);
       if (seat !== -1) {
         room.players[seat] = null;
+        room.updatedAt = Date.now();
         io.to(code).emit('room_state', room);
+        changed = true;
       }
     }
+    if (changed) broadcastRoomsList();
   });
 });
 
@@ -154,8 +210,10 @@ function startGame(room) {
     lastResult: null,
     dealStage: 1
   };
+  room.updatedAt = Date.now();
 
   io.to(room.code).emit('game_state', room.gameState);
+  broadcastRoomsList();
 }
 
 const PORT = process.env.PORT || 3001;
