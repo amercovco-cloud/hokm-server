@@ -194,37 +194,18 @@ function startCutting(room) {
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
 
-  // کارت‌ها یکی‌یکی و نوبتی بین ۴ بازیکن پخش می‌شوند تا اولین آس پیدا شود
-  const cutCards = [];
-  const sequence = []; // ترتیب پخش: { seat, card }
-  let hakem = -1;
-  let currentSeat = 0;
-
-  // حداکثر ۵۲ کارت (کل دسته) را پخش می‌کنیم تا اولین آس پیدا شود
-  // اما معمولاً در ۱۰-۲۰ کارت اول آس پیدا می‌شود
-  let safety = 0;
-  while (hakem === -1 && safety < 52) {
-    safety++;
-    const card = deck.pop();
-    if (!card) break;
-    sequence.push({ seat: currentSeat, card });
-    if (cutCards.length < 4) {
-      cutCards.push(card);
-    }
-    if (card.rank === 'A') {
-      // اولین کسی که آس گرفت
-      hakem = currentSeat;
+  const cutCards = [deck.pop(), deck.pop(), deck.pop(), deck.pop()];
+  let hakem = 0;
+  const firstSuit = cutCards[0].suit;
+  for (let i = 1; i < 4; i++) {
+    if (cutCards[i].suit === firstSuit) {
+      hakem = i;
       break;
     }
-    currentSeat = (currentSeat + 1) % 4;
   }
-
-  // اگر هیچ‌کس آس نگرفت (خیلی کم پیش می‌آید)، اولین کارت حاکم می‌شود
-  if (hakem === -1) hakem = 0;
 
   room.cutting = {
     cards: cutCards,
-    sequence,
     hakem,
     remainingDeck: deck,
     startedAt: Date.now()
@@ -232,17 +213,13 @@ function startCutting(room) {
   room.updatedAt = Date.now();
 
   broadcastRoomsList();
-  io.to(room.code).emit('cutting_start', {
-    cards: cutCards,
-    sequence,
-    hakem
-  });
+  io.to(room.code).emit('cutting_start', { cards: cutCards, hakem });
 
   setTimeout(() => {
     if (rooms.get(room.code) && room.cutting) {
       startGame(room);
     }
-  }, 2600);
+  }, 4200);
 }
 
 function startGame(room) {
