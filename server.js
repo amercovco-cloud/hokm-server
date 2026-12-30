@@ -194,18 +194,36 @@ function startCutting(room) {
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
 
-  const cutCards = [deck.pop(), deck.pop(), deck.pop(), deck.pop()];
-  let hakem = 0;
-  const firstSuit = cutCards[0].suit;
-  for (let i = 1; i < 4; i++) {
-    if (cutCards[i].suit === firstSuit) {
-      hakem = i;
+  // پخش یکی‌یکی و نوبتی تا اولین آس پیدا شود
+  const sequence = [];
+  const cutCards = [];
+  let hakem = -1;
+  let currentSeat = 0;
+  let safety = 0;
+
+  while (hakem === -1 && safety < 52) {
+    safety++;
+    const card = deck.pop();
+    if (!card) break;
+
+    sequence.push({ seat: currentSeat, card });
+    if (cutCards.length < 4) {
+      cutCards.push(card);
+    }
+
+    if (card.rank === 'A') {
+      hakem = currentSeat;
       break;
     }
+
+    currentSeat = (currentSeat + 1) % 4;
   }
+
+  if (hakem === -1) hakem = 0;
 
   room.cutting = {
     cards: cutCards,
+    sequence,
     hakem,
     remainingDeck: deck,
     startedAt: Date.now()
@@ -213,7 +231,11 @@ function startCutting(room) {
   room.updatedAt = Date.now();
 
   broadcastRoomsList();
-  io.to(room.code).emit('cutting_start', { cards: cutCards, hakem });
+  io.to(room.code).emit('cutting_start', {
+    cards: cutCards,
+    sequence,
+    hakem
+  });
 
   setTimeout(() => {
     if (rooms.get(room.code) && room.cutting) {
