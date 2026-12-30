@@ -146,6 +146,10 @@ io.on('connection', (socket) => {
     socket.to(code).emit('game_state', gameState);
   });
 
+  socket.on('cut_sound', ({ code }) => {
+  socket.to(code).emit('play_cut_sound');
+});
+
   socket.on('leave_room', ({ code, playerId }) => {
     const room = rooms.get(code);
     if (!room) return;
